@@ -15,9 +15,12 @@ and delta all compare against it), and the work must actually happen once.
 import dataclasses
 import hashlib
 
+import pytest
+
 from hindsight_api.config import HindsightConfig, _get_raw_config
 from hindsight_api.engine.memory_engine import _screen_document_body
-from hindsight_api.engine.retain.fact_extraction import _sanitize_text
+from hindsight_api.engine.retain.fact_extraction import _sanitize_text, derive_document_content_hash
+from hindsight_api.engine.token_encoding import TEXT_WINDOW_CHARS
 from tests.sub_batch_helpers import collect_screened_bodies, collect_sub_batches
 
 _BODY = (
@@ -118,3 +121,72 @@ def test_memory_defense_redaction_is_reflected_in_the_hash():
 
     assert screened.text != body, "the policy should have redacted the secret"
     assert screened.content_hash == _hash_the_way_retain_would(screened.text)
+
+
+# ---------------------------------------------------------------------------
+# The derivation itself, at the sizes the windowing exists for. Everything above
+# runs on a body far smaller than one window, so it never crosses a boundary.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("", id="empty"),
+        pytest.param(_BODY, id="under-one-window"),
+        # A control character every other char, so the sanitizer deletes on every window
+        # and the deletions do not line up with the boundaries.
+        pytest.param("a\x00" * (TEXT_WINDOW_CHARS + 5), id="deletions-across-a-boundary"),
+        # Multi-byte text sized to put boundaries inside the non-ASCII run.
+        pytest.param(
+            "Grace \x07\u00e9valua. \u706b\u66dc\u65e5\u306b\u51fa\u8377\u3002\U0001f6a2 " * 60_000,
+            id="multi-window-non-ascii",
+        ),
+    ],
+)
+def test_derived_hash_equals_sanitizing_the_whole_body_first(body):
+    """Windowing the sanitize is exact, not approximate — unlike the token count.
+
+    ``derive_document_content_hash`` sanitizes and hashes a window at a time so a 45 MB
+    body costs a window rather than two more copies of itself (#3756). That is only sound
+    because ``_sanitize_text`` deletes a fixed character class with no cross-character
+    context, so per-window sanitizing produces the same bytes as sanitizing the whole
+    string. If that ever stops holding, this value silently stops matching the rows
+    already written — it is the document's identity, so nothing would raise.
+    """
+    assert derive_document_content_hash(body) == _hash_the_way_retain_would(body)
+
+
+def test_derived_hash_is_idempotent_on_already_sanitized_text():
+    """``handle_document_tracking`` sanitizes for storage, then hashes the sanitized text.
+
+    It gets the same digest as the streaming path, which derives straight off the raw
+    body — and the two are compared against each other as an ownership check.
+    """
+    body = _BODY + "\x00\x07 trailing control characters \x1b"
+    sanitized = _sanitize_text(body) or ""
+
+    assert derive_document_content_hash(sanitized) == derive_document_content_hash(body)
+
+
+def test_body_is_screened_once_when_other_items_share_the_batch():
+    """The one-entry cache must still hit when non-slice sub-batches surround the slices.
+
+    Slices of one document are yielded consecutively, but a sub-batch of packed small
+    items carries no body and lands either side of them. That sub-batch is what releases
+    the previous document's screened copy, so it must not also evict the entry the
+    following slices depend on.
+    """
+    contents = [
+        {"content": "a small first item", "document_id": "small-a"},
+        {"content": _BODY, "document_id": "sliced"},
+        {"content": "a small last item", "document_id": "small-b"},
+    ]
+
+    screened = collect_screened_bodies(contents, 200, chunk_size=500, structured_chunk_size=None, config=_config())
+
+    slices = [entry for entry in screened if entry is not None]
+    assert len(slices) > 10, "the middle item should have sliced many times"
+    # One redaction + hash for the document, however many slices it produced and whatever
+    # else shares the batch — a per-slice implementation yields equal-but-distinct objects.
+    assert len({id(entry) for entry in slices}) == 1
