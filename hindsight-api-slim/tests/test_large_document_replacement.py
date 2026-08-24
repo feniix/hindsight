@@ -48,8 +48,7 @@ def _fast_split_env(monkeypatch):
 
 def _make_replacement_body() -> str:
     """Build a multi-line body comfortably above the 100-token splitter
-    threshold so ``collect_sub_batches`` chunks it into more
-    than one sub-batch.
+    threshold so ``_iter_raw_sub_batches`` chunks it into more than one sub-batch.
     """
     lines = [
         f"[role: user] turn {i}: alpha bravo charlie delta echo foxtrot golf hotel india juliet" for i in range(20)

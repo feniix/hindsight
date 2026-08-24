@@ -55,7 +55,7 @@ def redact_document_body(body: str, config: Any) -> str:
 
     Per-item screening only scrubs the chunked content that goes through
     `screen()`. A `document_body_override` (the full original text of an
-    oversized item — see `_split_contents_into_sub_batches`) never goes through
+    oversized item — see `_iter_raw_sub_batches`) never goes through
     `screen()` and would otherwise persist verbatim into
     `documents.original_text`, so the splitting caller runs it through this
     redactor once, before handing the same body to every slice.
@@ -2136,7 +2136,7 @@ async def _streaming_retain_batch(
     # the producer can skip already-extracted chunks to avoid duplicate work.
     existing_chunk_hashes: set[str] = set()
     # When the caller is processing a sub-batch sliced out of an oversized
-    # item (see _split_contents_into_sub_batches), document_body_override
+    # item (see _iter_raw_sub_batches), document_body_override
     # carries the full original document body. Use it for the doc-row write
     # so documents.original_text stores the complete payload, not just this
     # slice (issue #1838).
@@ -2948,7 +2948,7 @@ async def _streaming_retain_batch(
     # Only the call that starts a document at chunk 0 may take the whole-document
     # skip. When an oversized single item is split into several sequential
     # sub-batches that SHARE one document_id AND one operation_id (see
-    # _split_contents_into_sub_batches), the first sub-batch commits its chunks
+    # _iter_raw_sub_batches), the first sub-batch commits its chunks
     # and stamps effective_doc_id into result_metadata.facts_committed_document_ids.
     # Without the offset gate, every later sub-batch (chunk_index_offset > 0) would
     # then see its own document already "committed" and skip extraction, dropping

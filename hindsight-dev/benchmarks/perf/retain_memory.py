@@ -105,7 +105,7 @@ def build_document(target_chars: int) -> str:
 
 
 def run(doc_mb: int, chunk_size: int) -> list[Measurement]:
-    from hindsight_api.engine.memory_engine import _split_contents_into_sub_batches
+    from hindsight_api.engine.memory_engine import _iter_raw_sub_batches
     from hindsight_api.engine.retain import fact_extraction
     from hindsight_api.engine.token_encoding import count_tokens_windowed
 
@@ -138,17 +138,21 @@ def run(doc_mb: int, chunk_size: int) -> list[Measurement]:
             lambda: fact_extraction.chunk_text(doc, chunk_size, structured_chunk_size=None),
             lambda chunks: f"{len(chunks):,} chunks",
         ),
-        # Also about one copy of the document: the returned slices ARE the document, cut up
-        # for the caller to process sequentially.
+        # Streamed, which is what retain does: the slices ARE the document cut up, so
+        # holding them all would cost a second copy of it. Draining the generator without
+        # keeping the slices is the shape retain_batch_async consumes (#3756).
         measure(
-            "split into sub-batches",
-            lambda: _split_contents_into_sub_batches(
-                [{"content": doc}],
-                _SUB_BATCH_TOKENS,
-                chunk_size=chunk_size,
-                structured_chunk_size=None,
+            "split into sub-batches, streamed",
+            lambda: sum(
+                1
+                for _ in _iter_raw_sub_batches(
+                    [{"content": doc}],
+                    _SUB_BATCH_TOKENS,
+                    chunk_size=chunk_size,
+                    structured_chunk_size=None,
+                )
             ),
-            lambda split: f"{len(split.sub_batches):,} sub-batches",
+            lambda n: f"{n:,} sub-batches",
         ),
     ]
 
