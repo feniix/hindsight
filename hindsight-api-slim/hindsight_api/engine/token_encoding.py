@@ -65,15 +65,15 @@ def count_tokens(text: str) -> int:
 TEXT_WINDOW_CHARS = 1024 * 1024
 
 
-def iter_text_windows(text: str, window_chars: int = TEXT_WINDOW_CHARS) -> Iterator[str]:
-    """Yield ``text`` in ``window_chars``-sized slices, in order.
+def iter_text_windows(text: str) -> Iterator[str]:
+    """Yield ``text`` in :data:`TEXT_WINDOW_CHARS`-sized slices, in order.
 
     Slicing a ``str`` by character index never splits a character, so the windows
     concatenate back to ``text`` exactly — this only changes how much of it a consumer
     has to hold at once, never what it sees.
     """
-    for start in range(0, len(text), window_chars):
-        yield text[start : start + window_chars]
+    for start in range(0, len(text), TEXT_WINDOW_CHARS):
+        yield text[start : start + TEXT_WINDOW_CHARS]
 
 
 def sha256_windowed(text: str) -> str:
@@ -88,17 +88,6 @@ def sha256_windowed(text: str) -> str:
     for window in iter_text_windows(text):
         digest.update(window.encode())
     return digest.hexdigest()
-
-
-def _iter_window_token_counts(text: str, window_chars: int = TEXT_WINDOW_CHARS) -> Iterator[int]:
-    """Yield the token count of each ``window_chars``-sized slice of ``text``, in order.
-
-    Each window's token list is released before the next is encoded, so peak memory is
-    O(window) rather than O(text).
-    """
-    encoding = get_token_encoding()
-    for window in iter_text_windows(text, window_chars):
-        yield len(encoding.encode(window))
 
 
 def count_tokens_windowed(text: str) -> int:
@@ -120,7 +109,10 @@ def count_tokens_windowed(text: str) -> int:
     """
     if not text:
         return 0
-    return sum(_iter_window_token_counts(text))
+    # Each window's token list is released before the next is encoded, so peak memory is
+    # O(window) rather than O(text).
+    encoding = get_token_encoding()
+    return sum(len(encoding.encode(window)) for window in iter_text_windows(text))
 
 
 @dataclass(frozen=True)

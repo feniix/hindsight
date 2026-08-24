@@ -44,16 +44,18 @@ def output_language_directive(language: str | None) -> str:
 def default_language_section(default_rule: str, language: str | None) -> str:
     """The preserve-the-source-language rule, unless ``language`` overrides it.
 
-    The other half of :func:`output_language_directive`, and its mutual exclusion. Each
-    pipeline runs an all-English prompt, so with no configured language a multilingual
-    model drifts to English (or, per #181, to an unrelated language) and needs telling to
-    keep the input's language. That rule flatly contradicts "translate everything into X",
-    and the model resolves the contradiction in favour of the source-language rule — it is
-    phrased more forcefully and comes first — silently no-opping the setting. So an
-    explicit language drops the rule outright rather than arguing with it.
+    The other half of :func:`output_language_directive`, and its mutual exclusion: a
+    prompt carrying both tells the model to keep the input's language AND to translate
+    everything into X, and it resolves that in favour of the source-language rule — which
+    is phrased more forcefully and comes first — silently no-opping the setting (#3776).
+    So an explicit language drops the rule outright rather than arguing with it.
 
-    ``default_rule`` is the pipeline's own wording (retain, consolidation and reflect each
-    say it differently); only the selection is shared. Returns the rule followed by a blank
-    line, ready to prepend to a prompt body, or ``""`` when ``language`` is set.
+    ``default_rule`` is the caller's own wording; retain and consolidation word it
+    differently and only the selection is shared. Reflect does NOT use this helper: it
+    appends its rule unconditionally and relies on in-prompt precedence instead, so it
+    still carries the contradiction described above.
+
+    Returns the rule followed by a blank line, ready to prepend to a prompt body, or
+    ``""`` when ``language`` is set.
     """
     return "" if language else f"{default_rule}\n\n"
