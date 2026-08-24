@@ -14,7 +14,6 @@ import contextvars
 import copy
 import difflib
 import functools
-import hashlib
 import inspect
 import json
 import logging
@@ -876,32 +875,11 @@ def _screen_document_body(body: str, config: HindsightConfig) -> ScreenedDocumen
     before redaction would describe a document that was never stored, and every ownership
     check against it would miss. Callers cache by body; this does no caching of its own.
     """
-    from .retain.fact_extraction import _sanitize_text
+    from .retain.fact_extraction import document_content_hash
     from .retain.orchestrator import redact_document_body
 
     redacted = redact_document_body(body, config)
-    sanitized = _sanitize_text(redacted) or ""
-    return ScreenedDocumentBody(text=redacted, content_hash=_sha256_windowed(sanitized))
-
-
-# How much text is encoded to bytes at a time when hashing a document body. Slicing a str
-# by character index never splits a character, so the concatenated windows are byte-identical
-# to encoding the whole string — this only changes how much of it exists at once.
-_HASH_WINDOW_CHARS = 1024 * 1024
-
-
-def _sha256_windowed(text: str) -> str:
-    """``sha256`` of ``text``'s UTF-8 bytes, without materialising them all.
-
-    ``text.encode()`` on a document body allocates a second full copy of it purely to feed
-    the hash — 45 MB for a 45 MB document, the last allocation in the retain front half that
-    still scaled with the input (#3756). Feeding the digest a megabyte at a time gives the
-    same hex digest at a bounded cost.
-    """
-    digest = hashlib.sha256()
-    for start in range(0, len(text), _HASH_WINDOW_CHARS):
-        digest.update(text[start : start + _HASH_WINDOW_CHARS].encode())
-    return digest.hexdigest()
+    return ScreenedDocumentBody(text=redacted, content_hash=document_content_hash(redacted))
 
 
 @dataclass

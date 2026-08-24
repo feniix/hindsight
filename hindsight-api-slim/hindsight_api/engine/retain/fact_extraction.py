@@ -6,6 +6,7 @@ Uses the LLMConfig wrapper for all LLM calls.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -20,6 +21,7 @@ from ..llm_wrapper import LLMConfig, OutputTooLongError, parse_llm_json, sanitiz
 from ..operation_metadata import RetainExtractionErrors
 from ..response_models import TokenUsage
 from ..structured_output import strict_json_schema
+from ..token_encoding import iter_text_windows
 from .entity_labels import (
     EntityLabelsConfig,
     MapField,
@@ -114,6 +116,25 @@ def _infer_temporal_date(fact_text: str, event_date: datetime | None) -> str | N
 
 def _sanitize_text(text: str | None) -> str | None:
     return sanitize_llm_output(text)
+
+
+def document_content_hash(text: str) -> str:
+    """The ``documents.content_hash`` of a body: ``sha256`` of its sanitized text.
+
+    One definition for every writer of that column, so a row written by the streaming
+    path, the delta path or the un-sliced path all agree — an ownership check compares
+    these values across paths, and a second spelling of the rule is a silent miss.
+
+    Sanitizing is done a window at a time along with the hashing, so a 45 MB body costs a
+    window rather than two more full copies of itself (#3756). That is exact, not an
+    approximation: ``_sanitize_text`` deletes a fixed character class with no
+    cross-character context, so per-window sanitizing produces the same bytes as
+    sanitizing the whole string.
+    """
+    digest = hashlib.sha256()
+    for window in iter_text_windows(text):
+        digest.update((_sanitize_text(window) or "").encode())
+    return digest.hexdigest()
 
 
 def _coerce_entity_strings(v: Any) -> Any:

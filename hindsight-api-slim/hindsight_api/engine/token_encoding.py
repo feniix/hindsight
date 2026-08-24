@@ -11,6 +11,7 @@ counts are unaffected; this only stops the encoder from rejecting valid input. E
 call site in the engine routes through ``get_token_encoding()``, so the fix is global.
 """
 
+import hashlib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -54,23 +55,50 @@ def count_tokens(text: str) -> int:
     return len(get_token_encoding().encode(text))
 
 
-# How much text one ``encode()`` call is allowed to see when counting a body that may be
-# arbitrarily large. tiktoken returns a Python ``list[int]`` — ~40 bytes per token once the
-# ids are boxed as PyLongs — so the transient cost of a count is set by this, not by the
-# input. 1 MiB holds ~250k tokens ≈ 10 MB of list, small enough to disappear against a
-# worker's baseline and large enough that the per-call overhead stays irrelevant.
-_COUNT_WINDOW_CHARS = 1024 * 1024
+# How much text one pass over a possibly-arbitrarily-large body is allowed to see at a
+# time. Sized for the most expensive consumer, token counting: tiktoken returns a Python
+# ``list[int]`` — ~40 bytes per token once the ids are boxed as PyLongs — so the transient
+# cost of a count is set by this, not by the input. 1 MiB holds ~250k tokens ≈ 10 MB of
+# list, small enough to disappear against a worker's baseline and large enough that the
+# per-call overhead stays irrelevant. Hashing (:func:`sha256_windowed`) reuses it because
+# its bound has the same shape — one window's worth of bytes, not one document's.
+TEXT_WINDOW_CHARS = 1024 * 1024
 
 
-def _iter_window_token_counts(text: str, window_chars: int = _COUNT_WINDOW_CHARS) -> Iterator[int]:
+def iter_text_windows(text: str, window_chars: int = TEXT_WINDOW_CHARS) -> Iterator[str]:
+    """Yield ``text`` in ``window_chars``-sized slices, in order.
+
+    Slicing a ``str`` by character index never splits a character, so the windows
+    concatenate back to ``text`` exactly — this only changes how much of it a consumer
+    has to hold at once, never what it sees.
+    """
+    for start in range(0, len(text), window_chars):
+        yield text[start : start + window_chars]
+
+
+def sha256_windowed(text: str) -> str:
+    """``sha256`` hex digest of ``text``'s UTF-8 bytes, without materialising them all.
+
+    ``text.encode()`` on a document body allocates a second full copy of it purely to feed
+    the hash — 45 MB for a 45 MB document (#3756). Feeding the digest a window at a time
+    gives the identical digest at a bounded cost, because the windows are byte-identical
+    to the whole string encoded in one go.
+    """
+    digest = hashlib.sha256()
+    for window in iter_text_windows(text):
+        digest.update(window.encode())
+    return digest.hexdigest()
+
+
+def _iter_window_token_counts(text: str, window_chars: int = TEXT_WINDOW_CHARS) -> Iterator[int]:
     """Yield the token count of each ``window_chars``-sized slice of ``text``, in order.
 
     Each window's token list is released before the next is encoded, so peak memory is
     O(window) rather than O(text).
     """
     encoding = get_token_encoding()
-    for start in range(0, len(text), window_chars):
-        yield len(encoding.encode(text[start : start + window_chars]))
+    for window in iter_text_windows(text, window_chars):
+        yield len(encoding.encode(window))
 
 
 def count_tokens_windowed(text: str) -> int:

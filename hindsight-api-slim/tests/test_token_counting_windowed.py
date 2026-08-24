@@ -10,14 +10,16 @@ These tests pin both halves: that the answer stays usable for the comparisons ev
 makes, and that the cost stops tracking the input.
 """
 
+import hashlib
 import tracemalloc
 
 import pytest
 
 from hindsight_api.engine.token_encoding import (
-    _COUNT_WINDOW_CHARS,
+    TEXT_WINDOW_CHARS,
     count_tokens,
     count_tokens_windowed,
+    sha256_windowed,
 )
 
 _SENTENCE = "The quick brown fox jumps over the lazy dog near the river bank in 2023. "
@@ -53,7 +55,7 @@ def _allocated_mb(fn) -> float:
 )
 def test_matches_the_exact_count_for_anything_inside_one_window(text: str):
     """Below the window size there are no boundaries, so the two must agree exactly."""
-    assert len(text) <= _COUNT_WINDOW_CHARS
+    assert len(text) <= TEXT_WINDOW_CHARS
     assert count_tokens_windowed(text) == count_tokens(text)
 
 
@@ -64,11 +66,11 @@ def test_stays_within_one_token_per_boundary_across_many_windows():
     token per window, and never fewer than the true count.
     """
     text = _SENTENCE * 200_000
-    assert len(text) > 5 * _COUNT_WINDOW_CHARS, "the input must actually span several windows"
+    assert len(text) > 5 * TEXT_WINDOW_CHARS, "the input must actually span several windows"
 
     exact = count_tokens(text)
     windowed = count_tokens_windowed(text)
-    boundaries = (len(text) - 1) // _COUNT_WINDOW_CHARS
+    boundaries = (len(text) - 1) // TEXT_WINDOW_CHARS
 
     assert windowed >= exact, "windowing must never under-count — a budget check would let oversized work through"
     assert windowed - exact <= boundaries
@@ -97,7 +99,7 @@ def test_allocation_does_not_track_the_input():
     """
     small = _SENTENCE * 15_000
     large = _SENTENCE * 120_000
-    assert len(large) > 5 * _COUNT_WINDOW_CHARS, "the large input must span several windows"
+    assert len(large) > 5 * TEXT_WINDOW_CHARS, "the large input must span several windows"
 
     count_tokens_windowed(small)  # load the encoding table outside the measurement
 
@@ -120,3 +122,43 @@ def test_windowing_allocates_far_less_than_counting_the_whole_body():
     windowed_cost = _allocated_mb(lambda: count_tokens_windowed(text))
 
     assert windowed_cost * 5 < exact_cost, f"windowed={windowed_cost:.1f} MB, exact={exact_cost:.1f} MB"
+
+
+# ---------------------------------------------------------------------------
+# The same window, applied to hashing a body rather than sizing it.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("", id="empty"),
+        pytest.param(_SENTENCE, id="under-one-window"),
+        # Multi-byte characters, sized so the windows land inside the non-ASCII run: the
+        # digest is only identical if no window ever cuts a character in half.
+        pytest.param(("Grace évalua le parseur. 火曜日に出荷された。🚢 " * 40_000), id="multi-window-non-ascii"),
+    ],
+)
+def test_windowed_hash_equals_hashing_the_whole_body(text):
+    """Exact, not approximate — unlike the token count, this has no error budget.
+
+    The digest is a document's identity: ownership checks, recovery detection and delta
+    all compare against it, so a value that differed from ``sha256(text.encode())`` by so
+    much as a boundary would silently orphan every document written through this path.
+    """
+    assert sha256_windowed(text) == hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_windowed_hash_does_not_allocate_a_copy_of_the_body():
+    """``text.encode()`` on a 45 MB body allocates 45 MB purely to feed the digest.
+
+    Bounded by the window instead, so an 8x larger body costs the same.
+    """
+    small = _SENTENCE * 15_000
+    large = _SENTENCE * 120_000
+    assert len(large) > 5 * TEXT_WINDOW_CHARS, "the large input must span several windows"
+
+    small_cost = _allocated_mb(lambda: sha256_windowed(small))
+    large_cost = _allocated_mb(lambda: sha256_windowed(large))
+
+    assert large_cost <= small_cost * 1.5, f"small={small_cost:.1f} MB, large={large_cost:.1f} MB"
