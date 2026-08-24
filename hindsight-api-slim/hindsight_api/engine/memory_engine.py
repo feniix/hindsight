@@ -791,7 +791,7 @@ def _pack_native_chunks(chunks: Iterable[str], tokens_per_batch: int) -> Iterato
 
     A single chunk over the budget becomes a run of its own: the native chunk is
     the atom of the retain pipeline and must never be cut (see
-    ``_split_contents_into_sub_batches``).
+    ``_iter_raw_sub_batches``).
 
     Takes and yields lazily so an oversized item is packed a run at a time. Holding
     every chunk of a document at once is what made retain's memory scale with the
@@ -904,7 +904,36 @@ def _iter_raw_sub_batches(
     chunk_size: int,
     structured_chunk_size: int | None = None,
 ) -> Iterator[_RawSubBatch]:
-    """Stream the sub-batches of ``contents`` — see ``_split_contents_into_sub_batches``.
+    """Stream ``contents`` as sub-batches whose combined token count stays at or below
+    ``tokens_per_batch``.
+
+    Any single item that already exceeds the budget is cut into slices, because passing it
+    through as one ``1/1`` sub-batch contradicts the splitter's log and OOMs the
+    orchestrator under realistic memory limits (see issue #1571).
+
+    **Slices are always cut on native chunk boundaries** — the same
+    ``chunk_text(chunk_size, structured_chunk_size)`` boundaries the retain pipeline itself
+    uses — and every slice is verified to re-chunk back to exactly the chunks it holds.
+    That keeps one invariant true no matter how a document arrives:
+
+        the chunks stored for a document depend only on its body,
+        never on how transport split it.
+
+    Everything downstream is built on that invariant and silently degrades without it:
+    delta retain and the streaming recovery pass both match stored chunks by content hash
+    (a slice cutting mid-chunk matches nothing, so unchanged history is re-extracted —
+    issue #3282), and ``chunk_index`` bookkeeping assumes a slice contributes a whole
+    number of chunks (#1888). A slice therefore honours ``tokens_per_batch`` only down to
+    one native chunk; below that, ``retain_chunk_size`` is the real bound.
+
+    ``chunk_size``/``structured_chunk_size`` have no default on purpose: they must be the
+    bank's resolved retain chunking settings, and quietly falling back to the global
+    default would reintroduce exactly the misalignment this function exists to prevent.
+
+    Used by the in-process ``retain_batch_async`` path (through :func:`iter_sub_batches`),
+    which processes the sub-batches SEQUENTIALLY. The async submission path uses
+    ``_split_contents_into_async_children`` instead, which never fragments a single item
+    across children — see that helper for the reasoning.
 
     Yields rather than collects so a large submission's slices never exist all at once.
     The slices ARE the document, cut up: for a 45 MB body they measure 45.5 MB, held for
@@ -1046,7 +1075,7 @@ def _split_contents_into_async_children(
 ) -> list[list[RetainContentDict]]:
     """Pack retain contents into child operations for async submission.
 
-    Unlike ``_split_contents_into_sub_batches`` (used by the in-process
+    Unlike ``_iter_raw_sub_batches`` (used by the in-process
     path), this NEVER fragments a single input item across multiple
     children. Items where ``count_tokens_windowed(content) > tokens_per_batch``
     are emitted as their own single-item child holding the FULL
@@ -5237,7 +5266,7 @@ class MemoryEngine(MemoryEngineInterface):
             # Slices are cut on the bank's own chunk boundaries, so resolve the
             # retain config before splitting — the splitter and the orchestrator
             # must chunk identically for the slices to line up with what gets
-            # stored (see _split_contents_into_sub_batches).
+            # stored (see _iter_raw_sub_batches).
             retain_config = await self._resolve_retain_config(bank_id, request_context, strategy)
             chunking_config = self._retain_chunking_config(retain_config)
 
