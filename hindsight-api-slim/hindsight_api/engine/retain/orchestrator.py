@@ -5,7 +5,6 @@ Coordinates all retain pipeline modules to store memories efficiently.
 """
 
 import asyncio
-import hashlib
 import json
 import logging
 import time
@@ -2042,11 +2041,10 @@ async def _store_document_bodies(
         # one absent chunk.
         chunk_texts = [t or "" for t in prior] + chunk_texts
     # The record's content_hash must equal what the SQL documents row stores, so a read is
-    # consistent whichever it comes from: sanitize + sha256 the same combined_content. The
-    # streaming path already has it (passes it in); delta computes it here.
+    # consistent whichever it comes from: the one shared derivation over the same
+    # combined_content. The streaming path already has it (passes it in); delta computes it here.
     if content_hash is None:
-        _sanitized = fact_extraction._sanitize_text(combined_content) or ""
-        content_hash = hashlib.sha256(_sanitized.encode()).hexdigest()
+        content_hash = fact_extraction.document_content_hash(combined_content)
     # `expect_watermark` makes this a compare-and-set (the append case: the body being written was
     # derived from the stored one). The store reports a lost race as `StoreWriteConflict`, which is
     # exactly the retain-level `ConcurrentAppendConflict` the caller already knows how to redo —
@@ -2152,7 +2150,9 @@ async def _streaming_retain_batch(
     # Clear them from the dicts to release the per-item copies (can be multi-MB each).
     for d in contents_dicts:
         d.pop("content", None)
-    # Sanitize before hashing to match what handle_document_tracking stores.
+    # `document_content_hash` is the one derivation every writer of the column shares, so
+    # this matches what handle_document_tracking stores — and it sanitizes a window at a
+    # time, so the un-sliced path no longer allocates a second copy of the body to hash it.
     #
     # `document_body_hash` is that same hash, already computed by the caller that screened
     # the body. Taking it skips the one remaining piece of retain work that scaled with
@@ -2164,10 +2164,7 @@ async def _streaming_retain_batch(
     if document_body_hash is not None:
         new_content_hash = document_body_hash
     else:
-        sanitized_content = fact_extraction._sanitize_text(combined_content) or ""
-        new_content_hash = hashlib.sha256(sanitized_content.encode()).hexdigest()
-        # Memory: sanitized_content is only needed for the hash; free it immediately.
-        sanitized_content = ""
+        new_content_hash = fact_extraction.document_content_hash(combined_content)
     is_recovery = False
 
     try:
