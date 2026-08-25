@@ -1,13 +1,10 @@
-"""Collect the streamed retain sub-batches, for tests that assert over a whole split.
+"""Drain the streamed retain sub-batches, for tests that assert over a whole split.
 
 Retain consumes ``iter_sub_batches`` one sub-batch at a time and never holds the rest —
-that is the point of it, since the slices are the document cut up (#3756). Tests, though,
-mostly want to assert about the split as a whole: how many sub-batches a body produced,
-which inputs each came from, how the chunk counts add up.
-
-So the eager view lives here rather than in the engine. Keeping it in the engine would
-mean shipping a function nothing in production calls, and CI's dead-code check would be
-right to flag it.
+that is the point of it, since the slices are the document cut up (#3756). Tests mostly
+want the whole split, so the eager view lives here rather than in the engine: shipping it
+in the engine would mean a function nothing in production calls, which CI's dead-code
+check would be right to flag. It also keeps the private-symbol imports in one place.
 """
 
 from hindsight_api.config import HindsightConfig

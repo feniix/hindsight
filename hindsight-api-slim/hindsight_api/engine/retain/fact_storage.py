@@ -13,9 +13,8 @@ from typing import Any
 from ...config import _get_raw_config
 from ..memory_engine import fq_table
 from ..metadata_utils import drop_null_values
-from ..token_encoding import sha256_windowed
 from .bank_utils import DEFAULT_DISPOSITION, create_bank_vector_indexes
-from .fact_extraction import _sanitize_text
+from .fact_extraction import _sanitize_text, derive_document_content_hash
 from .types import ProcessedFact
 
 logger = logging.getLogger(__name__)
@@ -239,10 +238,12 @@ async def handle_document_tracking(
             None so older callers don't break, but the PG branch is only
             taken when ops is non-None — pass ``pool.ops`` from the caller.
     """
-    # Sanitize and calculate content hash. The sanitized text is stored as well as hashed,
-    # so it is materialised here; only the hash's byte copy of it is windowed away.
+    # The sanitized text is stored as well as hashed, so it is materialised here; the hash
+    # goes through the shared derivation so this writer cannot drift from the one the
+    # streaming path compares against. Sanitizing is idempotent, so passing the already
+    # sanitized text yields the same digest.
     combined_content = _sanitize_text(combined_content) or ""
-    content_hash = sha256_windowed(combined_content)
+    content_hash = derive_document_content_hash(combined_content)
 
     # Delete old document first (cascades to units and links).
     # Only delete on the first batch to avoid deleting data we just inserted.
@@ -351,7 +352,7 @@ async def upsert_document_metadata(
     memory_units are managed separately at the chunk level.
     """
     combined_content = _sanitize_text(combined_content) or ""
-    content_hash = sha256_windowed(combined_content)
+    content_hash = derive_document_content_hash(combined_content)
 
     await _upsert_document_row(
         conn,

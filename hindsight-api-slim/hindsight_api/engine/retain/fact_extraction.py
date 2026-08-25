@@ -118,12 +118,15 @@ def _sanitize_text(text: str | None) -> str | None:
     return sanitize_llm_output(text)
 
 
-def document_content_hash(text: str) -> str:
+def derive_document_content_hash(text: str) -> str:
     """The ``documents.content_hash`` of a body: ``sha256`` of its sanitized text.
 
     One definition for every writer of that column, so a row written by the streaming
     path, the delta path or the un-sliced path all agree — an ownership check compares
     these values across paths, and a second spelling of the rule is a silent miss.
+
+    Named ``derive_`` to distinguish it from ``MemoriesStore.document_content_hash``,
+    which reads the stored value; both are called from the retain orchestrator.
 
     Sanitizing is done a window at a time along with the hashing, so a 45 MB body costs a
     window rather than two more full copies of itself (#3756). That is exact, not an

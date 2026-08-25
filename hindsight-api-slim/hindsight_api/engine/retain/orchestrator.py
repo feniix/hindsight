@@ -2045,7 +2045,7 @@ async def _store_document_bodies(
     # consistent whichever it comes from: the one shared derivation over the same
     # combined_content. The streaming path already has it (passes it in); delta computes it here.
     if content_hash is None:
-        content_hash = fact_extraction.document_content_hash(combined_content)
+        content_hash = fact_extraction.derive_document_content_hash(combined_content)
     # `expect_watermark` makes this a compare-and-set (the append case: the body being written was
     # derived from the stored one). The store reports a lost race as `StoreWriteConflict`, which is
     # exactly the retain-level `ConcurrentAppendConflict` the caller already knows how to redo —
@@ -2151,7 +2151,7 @@ async def _streaming_retain_batch(
     # Clear them from the dicts to release the per-item copies (can be multi-MB each).
     for d in contents_dicts:
         d.pop("content", None)
-    # `document_content_hash` is the one derivation every writer of the column shares, so
+    # `derive_document_content_hash` is the one derivation every writer of the column shares, so
     # this matches what handle_document_tracking stores — and it sanitizes a window at a
     # time, so the un-sliced path no longer allocates a second copy of the body to hash it.
     #
@@ -2165,7 +2165,7 @@ async def _streaming_retain_batch(
     if document_body_hash is not None:
         new_content_hash = document_body_hash
     else:
-        new_content_hash = fact_extraction.document_content_hash(combined_content)
+        new_content_hash = fact_extraction.derive_document_content_hash(combined_content)
     is_recovery = False
 
     try:
