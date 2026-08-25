@@ -12,7 +12,7 @@ call site in the engine routes through ``get_token_encoding()``, so the fix is g
 """
 
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -76,17 +76,24 @@ def iter_text_windows(text: str) -> Iterator[str]:
         yield text[start : start + TEXT_WINDOW_CHARS]
 
 
-def sha256_windowed(text: str) -> str:
+def sha256_windowed(text: str, transform: Callable[[str], str] | None = None) -> str:
     """``sha256`` hex digest of ``text``'s UTF-8 bytes, without materialising them all.
 
     ``text.encode()`` on a document body allocates a second full copy of it purely to feed
     the hash — 45 MB for a 45 MB document (#3756). Feeding the digest a window at a time
     gives the identical digest at a bounded cost, because the windows are byte-identical
     to the whole string encoded in one go.
+
+    ``transform`` rewrites each window before it is hashed, so a caller that has to
+    normalise a body first (retain sanitizes it — see ``derive_document_content_hash``)
+    pays a window rather than a second full copy of the normalised text as well. **It must
+    be context-free**: applying it per window has to yield the same bytes as applying it to
+    the whole string, or the digest silently depends on :data:`TEXT_WINDOW_CHARS` and stops
+    matching rows already written.
     """
     digest = hashlib.sha256()
     for window in iter_text_windows(text):
-        digest.update(window.encode())
+        digest.update((transform(window) if transform else window).encode())
     return digest.hexdigest()
 
 

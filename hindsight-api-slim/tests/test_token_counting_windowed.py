@@ -149,6 +149,21 @@ def test_windowed_hash_equals_hashing_the_whole_body(text):
     assert sha256_windowed(text) == hashlib.sha256(text.encode()).hexdigest()
 
 
+def test_windowed_hash_applies_the_transform_per_window():
+    """The ``transform`` hook is what lets retain sanitize without a second full copy.
+
+    ``derive_document_content_hash`` passes ``_sanitize_text`` through it, so a transform
+    that ran on anything other than every window in order would change the digest a
+    document is identified by. Pinned against transforming the whole string up front.
+    """
+    text = _SENTENCE * 40_000
+    assert len(text) > 2 * TEXT_WINDOW_CHARS, "the input must span several windows"
+
+    upper = lambda window: window.upper()  # noqa: E731 - context-free, the contract's requirement
+
+    assert sha256_windowed(text, upper) == hashlib.sha256(text.upper().encode()).hexdigest()
+
+
 def test_windowed_hash_does_not_allocate_a_copy_of_the_body():
     """``text.encode()`` on a 45 MB body allocates 45 MB purely to feed the digest.
 

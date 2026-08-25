@@ -6,7 +6,6 @@ Uses the LLMConfig wrapper for all LLM calls.
 """
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -21,7 +20,7 @@ from ..llm_wrapper import LLMConfig, OutputTooLongError, parse_llm_json, sanitiz
 from ..operation_metadata import RetainExtractionErrors
 from ..response_models import TokenUsage
 from ..structured_output import strict_json_schema
-from ..token_encoding import iter_text_windows
+from ..token_encoding import sha256_windowed
 from .entity_labels import (
     EntityLabelsConfig,
     MapField,
@@ -128,16 +127,13 @@ def derive_document_content_hash(text: str) -> str:
     Named ``derive_`` to distinguish it from ``MemoriesStore.document_content_hash``,
     which reads the stored value; both are called from the retain orchestrator.
 
-    Sanitizing is done a window at a time along with the hashing, so a 45 MB body costs a
+    Sanitizing rides along with :func:`sha256_windowed`'s windowing, so a 45 MB body costs a
     window rather than two more full copies of itself (#3756). That is exact, not an
-    approximation: ``_sanitize_text`` deletes a fixed character class with no
-    cross-character context, so per-window sanitizing produces the same bytes as
-    sanitizing the whole string.
+    approximation — and it is what makes ``_sanitize_text`` a legal ``transform``:
+    it deletes a fixed character class with no cross-character context, so per-window
+    sanitizing produces the same bytes as sanitizing the whole string.
     """
-    digest = hashlib.sha256()
-    for window in iter_text_windows(text):
-        digest.update((_sanitize_text(window) or "").encode())
-    return digest.hexdigest()
+    return sha256_windowed(text, lambda window: _sanitize_text(window) or "")
 
 
 def _coerce_entity_strings(v: Any) -> Any:
