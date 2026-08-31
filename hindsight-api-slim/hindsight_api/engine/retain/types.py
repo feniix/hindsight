@@ -103,6 +103,8 @@ class RetainContentDict(TypedDict, total=False):
         update_mode: How to handle existing documents with the same document_id (optional).
             "replace" (default) deletes old data and reprocesses. "append" concatenates
             new content to the existing document and reprocesses.
+        force_reextract: If True, forces full re-extraction bypassing delta checks and
+            crash-recovery chunk deduplication.
     """
 
     content: str  # Required
@@ -117,6 +119,7 @@ class RetainContentDict(TypedDict, total=False):
         Literal["per_tag", "combined", "all_combinations", "shared"] | list[list[str]]
     )  # Observation scopes for consolidation
     update_mode: Literal["replace", "append"]
+    force_reextract: bool
 
 
 @dataclass

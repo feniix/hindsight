@@ -170,11 +170,13 @@ async def test_reprocess_document(memory, request_context):
     bank_id = f"test_reprocess_{datetime.now(timezone.utc).timestamp()}"
 
     try:
-        await memory.retain_batch_async(
+        retain_res = await memory.retain_batch_async(
             bank_id=bank_id,
             contents=[{"content": "Alice works at Google.", "document_id": "doc-reprocess"}],
             request_context=request_context,
         )
+        initial_unit_ids = retain_res[0]
+        assert len(initial_unit_ids) > 0
 
         result = await memory.reprocess_document(
             bank_id=bank_id, document_id="doc-reprocess", request_context=request_context
@@ -184,6 +186,17 @@ async def test_reprocess_document(memory, request_context):
         assert "operation_id" in result
         assert "items_count" in result
         assert result["items_count"] == 1
+
+        # Reprocess must re-extract facts and replace old memory units with new ones
+        units_page = await memory.list_memory_units(
+            bank_id=bank_id, document_id="doc-reprocess", request_context=request_context
+        )
+        reprocessed_unit_ids = [u["id"] for u in units_page["items"]]
+
+        assert len(reprocessed_unit_ids) > 0
+        assert set(reprocessed_unit_ids).isdisjoint(set(initial_unit_ids)), (
+            f"Reprocess was a no-op! Units remained identical: {reprocessed_unit_ids}"
+        )
     finally:
         await memory.delete_bank(bank_id, request_context=request_context)
 

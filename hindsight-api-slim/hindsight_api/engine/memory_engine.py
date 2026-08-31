@@ -2653,6 +2653,9 @@ class MemoryEngine(MemoryEngineInterface):
         document_tags = task_dict.get("document_tags")
         operation_id = task_dict.get("operation_id")  # For batch API crash recovery
         strategy = task_dict.get("strategy")
+        force_reextract = bool(task_dict.get("force_reextract", False)) or any(
+            isinstance(item, dict) and bool(item.get("force_reextract")) for item in contents
+        )
 
         logger.info(
             f"[BATCH_RETAIN_TASK] Starting background batch retain for bank_id={bank_id}, {len(contents)} items, operation_id={operation_id}"
@@ -2678,6 +2681,7 @@ class MemoryEngine(MemoryEngineInterface):
             request_context=context,
             operation_id=operation_id,
             strategy=strategy,
+            force_reextract=force_reextract,
             # Present when the claim folded other queued retains for this
             # document into this task; drives one post-retain hook per member.
             fold_members=FoldMemberRef.list_from_payload(task_dict.get("_fold_members")),
@@ -4883,6 +4887,7 @@ class MemoryEngine(MemoryEngineInterface):
         outbox_callback_factory: RetainOutboxCallbackFactory | None = None,
         strategy: str | None = None,
         fold_members: list[FoldMemberRef] | None = None,
+        force_reextract: bool = False,
     ):
         """
         Store multiple content items as memory units in ONE batch operation.
@@ -4937,6 +4942,9 @@ class MemoryEngine(MemoryEngineInterface):
             # Returns: [["unit-id-1"], ["unit-id-2"]]
         """
         start_time = time.time()
+        force_reextract = force_reextract or any(
+            isinstance(item, dict) and bool(item.get("force_reextract")) for item in contents
+        )
 
         if not contents:
             if return_usage:
@@ -5051,6 +5059,7 @@ class MemoryEngine(MemoryEngineInterface):
                 outbox_callback=outbox_callback,
                 outbox_callback_factory=outbox_callback_factory,
                 start_time=start_time,
+                force_reextract=force_reextract,
             )
             result = execution.unit_ids
             total_usage = execution.usage
@@ -5111,6 +5120,7 @@ class MemoryEngine(MemoryEngineInterface):
                     operation_id=operation_id,
                     strategy=strategy,
                     outbox_callback=group_outbox_callback,
+                    force_reextract=force_reextract,
                 )
                 for local_idx, origin_idx in enumerate(group.origins):
                     if local_idx < len(group_result):
@@ -5349,6 +5359,7 @@ class MemoryEngine(MemoryEngineInterface):
         outbox_callback: RetainOutboxCallback | None,
         outbox_callback_factory: RetainOutboxCallbackFactory | None,
         start_time: float,
+        force_reextract: bool = False,
     ) -> _RetainExecutionResult:
         """Run a batch with no shared document_id through the token splitter and
         the sequential sub-batch loop (or a single pass for a small batch).
@@ -5513,6 +5524,7 @@ class MemoryEngine(MemoryEngineInterface):
                     document_body_hash=body_hash_,
                     chunk_index_offset=offset_,
                     body_accum=body_accum,
+                    force_reextract=force_reextract,
                 )
                 return _SubBatchOutcome(index=idx, origins=origins_, results=r, usage=u, processed=pr)
 
@@ -5671,6 +5683,7 @@ class MemoryEngine(MemoryEngineInterface):
                 strategy=strategy,
                 outbox_callback=outbox_callback,
                 outbox_callback_factory=outbox_callback_factory,
+                force_reextract=force_reextract,
             )
             # Progress for this path is emitted by the streaming pipeline as
             # "storing N/total chunks" via progress_callback (see _retain_batch_async_internal).
@@ -5699,6 +5712,7 @@ class MemoryEngine(MemoryEngineInterface):
         document_body_hash: str | None = None,
         chunk_index_offset: int = 0,
         body_accum: "dict[str, DocumentBodyAccumulator] | None" = None,
+        force_reextract: bool = False,
     ) -> tuple[list[list[str]], "TokenUsage", int | None]:
         """
         Internal method for batch processing without chunking logic.
@@ -5764,6 +5778,7 @@ class MemoryEngine(MemoryEngineInterface):
                 document_body_hash=document_body_hash,
                 chunk_index_offset=chunk_index_offset,
                 body_accum=body_accum,
+                force_reextract=force_reextract,
                 # Stream chunk-level "storing N/total" progress to the operation row as
                 # the document's chunks commit (more useful than the coarse sub-batch tick).
                 progress_callback=self._write_operation_progress,
@@ -11210,6 +11225,7 @@ class MemoryEngine(MemoryEngineInterface):
             "content": original_text,
             "document_id": document_id,
             "update_mode": "replace",
+            "force_reextract": True,
         }
         # Replay everything the original retain supplied. Enumerating fields here
         # is what let `strategy`, `entities` and `resolve_entities` go missing one
@@ -11223,10 +11239,11 @@ class MemoryEngine(MemoryEngineInterface):
         # on the item, so retain_params came back without it and the NEXT reprocess
         # fell back to the bank default again.
         content_dict.update(retain_params)
-        # These three are the reprocess's own and must win over anything stored.
+        # These four are the reprocess's own and must win over anything stored.
         content_dict["content"] = original_text
         content_dict["document_id"] = document_id
         content_dict["update_mode"] = "replace"
+        content_dict["force_reextract"] = True
 
         tags = doc.get("tags") or []
         if tags:
@@ -11240,6 +11257,7 @@ class MemoryEngine(MemoryEngineInterface):
             [content_dict],
             strategy=strategy,
             request_context=request_context,
+            force_reextract=True,
         )
 
         return result
@@ -18449,6 +18467,7 @@ class MemoryEngine(MemoryEngineInterface):
         document_tags: list[str] | None = None,
         strategy: str | None = None,
         operation_id: str | None = None,
+        force_reextract: bool = False,
     ) -> dict[str, Any]:
         """Submit a batch retain operation to run asynchronously.
 
@@ -18495,6 +18514,10 @@ class MemoryEngine(MemoryEngineInterface):
             replay = await self._resolve_retain_replay(client_operation_id, bank_id)
             if replay is not None:
                 return replay
+
+        force_reextract = force_reextract or any(
+            isinstance(item, dict) and bool(item.get("force_reextract")) for item in contents
+        )
 
         # Reject duplicate document_ids on the QUEUED path only. Children fan out
         # to workers that claim them in parallel with no per-document gate, and
@@ -18620,6 +18643,8 @@ class MemoryEngine(MemoryEngineInterface):
                             task_payload["document_tags"] = document_tags
                         if strategy:
                             task_payload["strategy"] = strategy
+                        if force_reextract:
+                            task_payload["force_reextract"] = True
                         # Pass tenant_id and api_key_id through task payload
                         if request_context.tenant_id:
                             task_payload["_tenant_id"] = request_context.tenant_id

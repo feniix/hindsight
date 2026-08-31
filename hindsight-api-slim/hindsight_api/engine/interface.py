@@ -68,6 +68,7 @@ class MemoryEngineInterface(ABC):
         *,
         request_context: "RequestContext",
         document_tags: list[str] | None = None,
+        force_reextract: bool = False,
     ) -> dict[str, Any]:
         """
         Retain a batch of memory items.
@@ -689,6 +690,7 @@ class MemoryEngineInterface(ABC):
         *,
         request_context: "RequestContext",
         document_tags: list[str] | None = None,
+        force_reextract: bool = False,
     ) -> dict[str, Any]:
         """
         Submit a batch retain operation to run asynchronously.
